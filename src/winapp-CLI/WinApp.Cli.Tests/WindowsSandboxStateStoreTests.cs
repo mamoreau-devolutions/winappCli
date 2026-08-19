@@ -60,7 +60,7 @@ public class WindowsSandboxStateStoreTests
 
         var json = await File.ReadAllTextAsync(_store.GetStateFile().FullName, TestContext.CancellationToken);
         StringAssert.Contains(json, "\"provider_instance_id\"");
-        StringAssert.Contains(json, "\"schema\": 1");
+        StringAssert.Contains(json, "\"schema\": 2");
         Assert.IsTrue(json.EndsWith('\n'), "State JSON must end with a line feed.");
         Assert.AreEqual(0, Directory.GetFiles(_store.GetStateFile().DirectoryName!, "*.tmp-*").Length);
     }
@@ -158,6 +158,54 @@ public class WindowsSandboxStateStoreTests
 
         Assert.AreEqual(WindowsSandboxStateReadStatus.UnsupportedVersion, result.Status);
         Assert.IsNull(result.State);
+    }
+
+    [TestMethod]
+    public async Task ReadAsync_LegacySchemaOneRemainsValidForMigration()
+    {
+        var path = _store.GetStateFile();
+        path.Directory!.Create();
+        await File.WriteAllTextAsync(
+            path.FullName,
+            """
+            {
+              "schema": 1,
+              "target_id": "windows-sandbox:default",
+              "provider_instance_id": "sandbox-1",
+              "epoch": "0123456789abcdef0123456789abcdef",
+              "revision": 1,
+              "created_at_utc": "2026-08-19T12:00:00Z"
+            }
+            """,
+            TestContext.CancellationToken);
+
+        var result = await _store.ReadAsync(TestContext.CancellationToken);
+
+        Assert.AreEqual(WindowsSandboxStateReadStatus.Valid, result.Status);
+        Assert.AreEqual(WindowsSandboxTargetState.LegacySchema, result.State!.Schema);
+        Assert.IsNull(result.State.Agent);
+    }
+
+    [TestMethod]
+    public async Task WriteAndReadAsync_RoundTripsAgentBinding()
+    {
+        var state = CreateState("sandbox-1", "0123456789abcdef0123456789abcdef", 2);
+        state.Agent = new WindowsSandboxAgentBinding
+        {
+            ExchangeNamespace = "11111111111111111111111111111111",
+            GuestBootNonce = "22222222222222222222222222222222",
+            ProtocolVersion = 1,
+            BuildVersion = "1.2.3.4",
+            BinarySha256 = new string('a', 64),
+            Architecture = "x64",
+            Capabilities = ["guest_execution", "ordered_output", "standard_input"],
+        };
+
+        await _store.WriteAsync(state, TestContext.CancellationToken);
+        var result = await _store.ReadAsync(TestContext.CancellationToken);
+
+        Assert.AreEqual("11111111111111111111111111111111", result.State!.Agent!.ExchangeNamespace);
+        Assert.AreEqual(new string('a', 64), result.State.Agent.BinarySha256);
     }
 
     [TestMethod]

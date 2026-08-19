@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation and Contributors. All rights reserved.
 // Licensed under the MIT License.
 
+using WinApp.Cli.ExecutionTargets.Guest;
+
 namespace WinApp.Cli.ExecutionTargets;
 
 internal sealed record ExecutionTargetRef
@@ -62,7 +64,8 @@ internal readonly record struct ExecutionTargetEpoch
 
 internal sealed record ExecutionTargetRequirements(
     bool Running = true,
-    bool InteractiveDesktop = false);
+    bool InteractiveDesktop = false,
+    bool GuestExecution = false);
 
 internal sealed record ExecutionTargetCapabilities(
     bool Running,
@@ -77,7 +80,8 @@ internal sealed record ExecutionTargetCapabilities(
 
     public bool Satisfies(ExecutionTargetRequirements requirements) =>
         (!requirements.Running || Running) &&
-        (!requirements.InteractiveDesktop || InteractiveDesktop);
+        (!requirements.InteractiveDesktop || InteractiveDesktop) &&
+        (!requirements.GuestExecution || GuestExecution);
 }
 
 internal enum ExecutionTargetStatus
@@ -100,6 +104,12 @@ internal enum ExecutionTargetDiagnosticCode
     WindowsSandboxRollbackFailed,
     WindowsSandboxUnmanagedInstance,
     WindowsSandboxStateUnavailable,
+    WindowsSandboxGuestSessionUnavailable,
+    WindowsSandboxGuestBootstrapFailed,
+    WindowsSandboxGuestNegotiationFailed,
+    WindowsSandboxGuestTransportFailed,
+    WindowsSandboxGuestLivenessFailed,
+    WindowsSandboxGuestHostUpdateRequired,
 }
 
 internal sealed record ExecutionTargetDiagnostic(
@@ -126,7 +136,8 @@ internal sealed record ExecutionTargetInstance(
     ExecutionTargetRef Target,
     string ProviderInstanceId,
     ExecutionTargetEpoch Epoch,
-    ExecutionTargetCapabilities Capabilities);
+    ExecutionTargetCapabilities Capabilities,
+    IGuestConnection? GuestConnection = null);
 
 internal sealed record ExecutionTargetEnsureResult(
     ExecutionTargetInstance? Instance,

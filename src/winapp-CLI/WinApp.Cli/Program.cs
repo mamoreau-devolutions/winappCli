@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using System.Text;
 using WinApp.Cli.Commands;
+using WinApp.Cli.ExecutionTargets.WindowsSandbox.Guest;
 using WinApp.Cli.Helpers;
 using WinApp.Cli.Models;
 using WinApp.Cli.Services;
@@ -18,6 +19,11 @@ internal static class Program
 {
     internal static async Task<int> Main(string[] args)
     {
+        if (WindowsSandboxGuestAgent.IsPrivateInvocation(args))
+        {
+            return await WindowsSandboxGuestAgent.RunPrivateInvocationAsync(args);
+        }
+
         // Hidden internal verb: the WinUI DbgEng triage pass runs in this isolated child process so
         // its modern dbgeng.dll is not poisoned by the system32 dbghelp.dll the parent already loaded.
         // Intercept before any host/service setup to keep the loader state clean and output noise-free.

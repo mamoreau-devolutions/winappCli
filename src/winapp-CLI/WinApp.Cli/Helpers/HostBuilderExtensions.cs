@@ -9,6 +9,7 @@ using System.Diagnostics.CodeAnalysis;
 using WinApp.Cli.Commands;
 using WinApp.Cli.ExecutionTargets;
 using WinApp.Cli.ExecutionTargets.WindowsSandbox;
+using WinApp.Cli.ExecutionTargets.WindowsSandbox.Guest;
 using WinApp.Cli.Services;
 using WinApp.Cli.Services.Controls;
 
@@ -65,6 +66,9 @@ internal static class StoreHostBuilderExtensions
             .AddSingleton<IWindowsSandboxCli, WindowsSandboxCli>()
             .AddSingleton<IWindowsSandboxMutationLock, WindowsSandboxMutationLock>()
             .AddSingleton<IWindowsSandboxStateStore, WindowsSandboxStateStore>()
+            .AddSingleton<IWindowsSandboxAgentStager, WindowsSandboxAgentStager>()
+            .AddSingleton<IWindowsSandboxSessionConnector, WindowsSandboxSessionConnector>()
+            .AddSingleton<IWindowsSandboxGuestConnectionFactory, WindowsSandboxGuestConnectionFactory>()
             .AddSingleton<IExecutionTargetBackend, WindowsSandboxBackend>()
             .AddSingleton<IExecutionTargetService, ExecutionTargetService>()
             .AddSingleton<IAzureAuthService, AzureAuthService>()

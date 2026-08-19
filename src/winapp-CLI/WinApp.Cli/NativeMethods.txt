@@ -168,3 +168,12 @@ GetHandleInformation
 SetHandleInformation
 STD_HANDLE
 HANDLE_FLAGS
+CreateJobObject
+SetInformationJobObject
+AssignProcessToJobObject
+TerminateJobObject
+JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+JOB_OBJECT_LIMIT
+JOBOBJECTINFOCLASS
+GenerateConsoleCtrlEvent
+CTRL_BREAK_EVENT

@@ -47,7 +47,8 @@ internal sealed class WindowsSandboxStateStore(
                 return Corrupt("Windows Sandbox target state deserialized to null.");
             }
 
-            if (state.Schema != WindowsSandboxTargetState.CurrentSchema)
+            if (state.Schema is < WindowsSandboxTargetState.LegacySchema
+                or > WindowsSandboxTargetState.CurrentSchema)
             {
                 return new WindowsSandboxStateReadResult(
                     WindowsSandboxStateReadStatus.UnsupportedVersion,
@@ -111,9 +112,11 @@ internal sealed class WindowsSandboxStateStore(
 
     private static bool IsValid(WindowsSandboxTargetState state, out string error)
     {
-        if (state.Schema != WindowsSandboxTargetState.CurrentSchema)
+        if (state.Schema is < WindowsSandboxTargetState.LegacySchema
+            or > WindowsSandboxTargetState.CurrentSchema)
         {
-            error = $"Windows Sandbox target state schema must be {WindowsSandboxTargetState.CurrentSchema}.";
+            error =
+                $"Windows Sandbox target state schema must be between {WindowsSandboxTargetState.LegacySchema} and {WindowsSandboxTargetState.CurrentSchema}.";
             return false;
         }
 
@@ -158,9 +161,69 @@ internal sealed class WindowsSandboxStateStore(
             return false;
         }
 
+        if (state.Schema == WindowsSandboxTargetState.LegacySchema && state.Agent is not null)
+        {
+            error = "Legacy Windows Sandbox target state cannot contain an agent binding.";
+            return false;
+        }
+
+        if (state.Agent is not null && !IsValidAgentBinding(state.Agent, out error))
+        {
+            return false;
+        }
+
         error = string.Empty;
         return true;
     }
+
+    private static bool IsValidAgentBinding(WindowsSandboxAgentBinding binding, out string error)
+    {
+        if (!IsLowerHex(binding.ExchangeNamespace, 32))
+        {
+            error = "Windows Sandbox agent exchange namespace must be 32 lowercase hexadecimal characters.";
+            return false;
+        }
+        if (!IsLowerHex(binding.GuestBootNonce, 32))
+        {
+            error = "Windows Sandbox guest boot nonce must be 32 lowercase hexadecimal characters.";
+            return false;
+        }
+        if (binding.ProtocolVersion <= 0)
+        {
+            error = "Windows Sandbox agent protocol version must be positive.";
+            return false;
+        }
+        if (string.IsNullOrWhiteSpace(binding.BuildVersion) || binding.BuildVersion.Length > 128)
+        {
+            error = "Windows Sandbox agent build version is invalid.";
+            return false;
+        }
+        if (!IsLowerHex(binding.BinarySha256, 64))
+        {
+            error = "Windows Sandbox agent binary hash must be a lowercase SHA-256 value.";
+            return false;
+        }
+        if (binding.Architecture is not ("x64" or "arm64"))
+        {
+            error = "Windows Sandbox agent architecture must be x64 or arm64.";
+            return false;
+        }
+        if (binding.Capabilities is null ||
+            !binding.Capabilities.SequenceEqual(
+                new[] { "guest_execution", "ordered_output", "standard_input" },
+                StringComparer.Ordinal))
+        {
+            error = "Windows Sandbox agent capabilities are invalid.";
+            return false;
+        }
+
+        error = string.Empty;
+        return true;
+    }
+
+    private static bool IsLowerHex(string value, int length) =>
+        value.Length == length &&
+        value.All(static c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
 
     private static WindowsSandboxStateReadResult Corrupt(string error) =>
         new(WindowsSandboxStateReadStatus.Corrupt, null, error);

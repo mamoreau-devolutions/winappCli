@@ -2,6 +2,8 @@
 // Licensed under the MIT License.
 
 using System.Globalization;
+using WinApp.Cli.ExecutionTargets.Guest;
+using WinApp.Cli.ExecutionTargets.WindowsSandbox.Guest;
 
 namespace WinApp.Cli.ExecutionTargets.WindowsSandbox;
 
@@ -9,10 +11,13 @@ internal sealed class WindowsSandboxBackend(
     IWindowsSandboxHost host,
     IWindowsSandboxCli cli,
     IWindowsSandboxStateStore stateStore,
-    IWindowsSandboxMutationLock mutationLock) : IExecutionTargetBackend
+    IWindowsSandboxMutationLock mutationLock,
+    IWindowsSandboxGuestConnectionFactory guestConnectionFactory) : IExecutionTargetBackend
 {
     private static readonly ExecutionTargetCapabilities RunningCapabilities =
         new(true, false, false, false, false, false);
+    private static readonly ExecutionTargetCapabilities ConnectedCapabilities =
+        new(true, true, true, false, false, false);
 
     public ExecutionTargetRef Target => ExecutionTargetRef.WindowsSandboxDefault;
 
@@ -55,17 +60,19 @@ internal sealed class WindowsSandboxBackend(
         ExecutionTargetRequirements requirements,
         CancellationToken cancellationToken = default)
     {
-        if (requirements.InteractiveDesktop)
+        if (requirements.InteractiveDesktop && !requirements.GuestExecution)
         {
             return Task.FromResult(ExecutionTargetEnsureResult.Failure(new ExecutionTargetDiagnostic(
                 ExecutionTargetDiagnosticCode.CapabilityUnavailable,
                 "The Windows Sandbox foundation does not establish an interactive guest session.")));
         }
 
-        return Task.Run(() => EnsureUnderLock(cancellationToken), cancellationToken);
+        return Task.Run(() => EnsureUnderLock(requirements, cancellationToken), cancellationToken);
     }
 
-    private ExecutionTargetEnsureResult EnsureUnderLock(CancellationToken cancellationToken)
+    private ExecutionTargetEnsureResult EnsureUnderLock(
+        ExecutionTargetRequirements requirements,
+        CancellationToken cancellationToken)
     {
         using var lease = mutationLock.Acquire(cancellationToken);
 
@@ -84,7 +91,7 @@ internal sealed class WindowsSandboxBackend(
         var runningIds = list.Value!;
         if (runningIds.Count > 0)
         {
-            return EnsureExisting(runningIds, stateRead);
+            return EnsureExisting(runningIds, stateRead, requirements, cancellationToken);
         }
 
         if (stateRead.Status is WindowsSandboxStateReadStatus.Corrupt
@@ -139,6 +146,21 @@ internal sealed class WindowsSandboxBackend(
                 Revision = nextRevision,
                 CreatedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
             };
+            IGuestConnection? connection = null;
+            if (requirements.GuestExecution)
+            {
+                var connected = guestConnectionFactory.EnsureConnectedAsync(
+                    startedId,
+                    epoch,
+                    existingBinding: null,
+                    cancellationToken).GetAwaiter().GetResult();
+                if (!connected.Succeeded)
+                {
+                    return FailureWithRollback(GuestDiagnostic(connected), startedId);
+                }
+                connection = connected.Connection;
+                state.Agent = connected.Binding;
+            }
 
             try
             {
@@ -146,6 +168,7 @@ internal sealed class WindowsSandboxBackend(
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
             {
+                DisposeConnection(connection);
                 return FailureWithRollback(new ExecutionTargetDiagnostic(
                     ExecutionTargetDiagnosticCode.WindowsSandboxStateUnavailable,
                     $"Failed to commit Windows Sandbox ownership state: {ex.Message}",
@@ -153,7 +176,7 @@ internal sealed class WindowsSandboxBackend(
                     startedId);
             }
 
-            return Success(startedId, epoch);
+            return Success(startedId, epoch, connection);
         }
         catch (OperationCanceledException)
         {
@@ -164,7 +187,9 @@ internal sealed class WindowsSandboxBackend(
 
     private ExecutionTargetEnsureResult EnsureExisting(
         IReadOnlyList<string> runningIds,
-        WindowsSandboxStateReadResult stateRead)
+        WindowsSandboxStateReadResult stateRead,
+        ExecutionTargetRequirements requirements,
+        CancellationToken cancellationToken)
     {
         if (stateRead.Status is WindowsSandboxStateReadStatus.Corrupt
             or WindowsSandboxStateReadStatus.UnsupportedVersion
@@ -180,9 +205,48 @@ internal sealed class WindowsSandboxBackend(
                 stateRead.State!.ProviderInstanceId,
                 StringComparison.OrdinalIgnoreCase))
         {
-            return Success(
+            var epoch = new ExecutionTargetEpoch(stateRead.State.Epoch);
+            if (!requirements.GuestExecution)
+            {
+                return Success(runningIds[0], epoch, null);
+            }
+
+            var connected = guestConnectionFactory.EnsureConnectedAsync(
                 runningIds[0],
-                new ExecutionTargetEpoch(stateRead.State.Epoch));
+                epoch,
+                stateRead.State.Agent,
+                cancellationToken).GetAwaiter().GetResult();
+            if (!connected.Succeeded)
+            {
+                return ExecutionTargetEnsureResult.Failure(GuestDiagnostic(connected));
+            }
+            if (connected.BindingChanged)
+            {
+                if (stateRead.State.Revision == long.MaxValue)
+                {
+                    DisposeConnection(connected.Connection);
+                    return ExecutionTargetEnsureResult.Failure(new ExecutionTargetDiagnostic(
+                        ExecutionTargetDiagnosticCode.WindowsSandboxStateUnavailable,
+                        "Windows Sandbox ownership state revision cannot be advanced safely."));
+                }
+
+                stateRead.State.Schema = WindowsSandboxTargetState.CurrentSchema;
+                stateRead.State.Agent = connected.Binding;
+                stateRead.State.Revision = checked(stateRead.State.Revision + 1);
+                try
+                {
+                    stateStore.WriteAsync(stateRead.State, cancellationToken).GetAwaiter().GetResult();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                {
+                    DisposeConnection(connected.Connection);
+                    return ExecutionTargetEnsureResult.Failure(new ExecutionTargetDiagnostic(
+                        ExecutionTargetDiagnosticCode.WindowsSandboxStateUnavailable,
+                        $"Failed to commit Windows Sandbox guest binding state: {ex.Message}"));
+                }
+            }
+
+            return Success(runningIds[0], epoch, connected.Connection);
         }
 
         return ExecutionTargetEnsureResult.Failure(UnmanagedDiagnostic(runningIds));
@@ -264,10 +328,31 @@ internal sealed class WindowsSandboxBackend(
                 RecoveryCommand(instanceId));
     }
 
-    private ExecutionTargetEnsureResult Success(string instanceId, ExecutionTargetEpoch epoch) =>
+    private ExecutionTargetEnsureResult Success(
+        string instanceId,
+        ExecutionTargetEpoch epoch,
+        IGuestConnection? connection) =>
         new(
-            new ExecutionTargetInstance(Target, instanceId, epoch, RunningCapabilities),
+            new ExecutionTargetInstance(
+                Target,
+                instanceId,
+                epoch,
+                connection is null ? RunningCapabilities : ConnectedCapabilities,
+                connection),
             []);
+
+    private static ExecutionTargetDiagnostic GuestDiagnostic(WindowsSandboxGuestConnectResult result) =>
+        new(
+            result.FailureCode ?? ExecutionTargetDiagnosticCode.WindowsSandboxGuestTransportFailed,
+            result.Error ?? "The Windows Sandbox guest connection could not be established.");
+
+    private static void DisposeConnection(IGuestConnection? connection)
+    {
+        if (connection is not null)
+        {
+            connection.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
+    }
 
     private ExecutionTargetStatusResult UnavailableStatus(ExecutionTargetDiagnostic diagnostic) =>
         new(

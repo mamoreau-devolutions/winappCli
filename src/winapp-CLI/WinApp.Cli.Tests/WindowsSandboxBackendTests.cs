@@ -2,7 +2,9 @@
 // Licensed under the MIT License.
 
 using WinApp.Cli.ExecutionTargets;
+using WinApp.Cli.ExecutionTargets.Guest;
 using WinApp.Cli.ExecutionTargets.WindowsSandbox;
+using WinApp.Cli.ExecutionTargets.WindowsSandbox.Guest;
 
 namespace WinApp.Cli.Tests;
 
@@ -303,6 +305,58 @@ public class WindowsSandboxBackendTests
     }
 
     [TestMethod]
+    public async Task EnsureAsync_GuestExecutionWarmConnectsAndCommitsSchemaTwoBinding()
+    {
+        var fixture = new Fixture();
+        fixture.Cli.ListResults.Enqueue(SuccessfulList(SandboxOne));
+        fixture.State.ReadResult = ValidState(SandboxOne, EpochOne, 4);
+        var connection = new FakeGuestConnection();
+        fixture.GuestFactory.Result = new WindowsSandboxGuestConnectResult(
+            connection,
+            CreateAgentBinding(),
+            null,
+            null,
+            BindingChanged: true);
+
+        var result = await fixture.Backend.EnsureAsync(
+            new ExecutionTargetRequirements(GuestExecution: true));
+
+        Assert.IsTrue(result.Succeeded);
+        Assert.AreSame(connection, result.Instance!.GuestConnection);
+        Assert.IsTrue(result.Instance.Capabilities.GuestExecution);
+        Assert.IsTrue(result.Instance.Capabilities.InteractiveDesktop);
+        Assert.AreEqual(1, fixture.GuestFactory.EnsureCount);
+        Assert.AreEqual(5, fixture.State.Writes.Single().Revision);
+        Assert.AreEqual(WindowsSandboxTargetState.CurrentSchema, fixture.State.Writes.Single().Schema);
+        Assert.IsNotNull(fixture.State.Writes.Single().Agent);
+    }
+
+    [TestMethod]
+    public async Task EnsureAsync_GuestBootstrapFailureRollsBackOnlyNewlyStartedSandbox()
+    {
+        var fixture = new Fixture();
+        fixture.Cli.ListResults.Enqueue(SuccessfulList());
+        fixture.Cli.StartResults.Enqueue(WindowsSandboxCliResult<string>.Success(SandboxOne));
+        fixture.Cli.ListResults.Enqueue(SuccessfulList(SandboxOne));
+        fixture.GuestFactory.Result = new WindowsSandboxGuestConnectResult(
+            null,
+            null,
+            "bootstrap failed",
+            ExecutionTargetDiagnosticCode.WindowsSandboxGuestBootstrapFailed,
+            BindingChanged: false);
+
+        var result = await fixture.Backend.EnsureAsync(
+            new ExecutionTargetRequirements(GuestExecution: true));
+
+        Assert.IsFalse(result.Succeeded);
+        Assert.AreEqual(
+            ExecutionTargetDiagnosticCode.WindowsSandboxGuestBootstrapFailed,
+            result.Diagnostics.Single().Code);
+        CollectionAssert.AreEqual(new[] { SandboxOne }, fixture.Cli.StopIds);
+        Assert.AreEqual(0, fixture.State.Writes.Count);
+    }
+
+    [TestMethod]
     public async Task EnsureAsync_ConcurrentWarmReuseIsSerializedByMutationLock()
     {
         var cli = new ConcurrentDetectingCli(SandboxOne);
@@ -312,7 +366,12 @@ public class WindowsSandboxBackendTests
         };
         var mutex = new WindowsSandboxMutationLock(
             @"Local\WinApp.Cli.Tests." + Guid.NewGuid().ToString("N"));
-        var backend = new WindowsSandboxBackend(new FakeHost(true), cli, state, mutex);
+        var backend = new WindowsSandboxBackend(
+            new FakeHost(true),
+            cli,
+            state,
+            mutex,
+            new FakeGuestConnectionFactory());
 
         var first = backend.EnsureAsync(new ExecutionTargetRequirements());
         var second = backend.EnsureAsync(new ExecutionTargetRequirements());
@@ -347,6 +406,18 @@ public class WindowsSandboxBackendTests
                 CreatedAtUtc = "2026-08-19T12:00:00Z",
             });
 
+    private static WindowsSandboxAgentBinding CreateAgentBinding() =>
+        new()
+        {
+            ExchangeNamespace = "11111111111111111111111111111111",
+            GuestBootNonce = "22222222222222222222222222222222",
+            ProtocolVersion = GuestProtocolVersion.V1,
+            BuildVersion = "1.0.0",
+            BinarySha256 = new string('a', 64),
+            Architecture = "x64",
+            Capabilities = ["guest_execution", "ordered_output", "standard_input"],
+        };
+
     private sealed class Fixture
     {
         public bool IsSupportedHost { get; set; } = true;
@@ -355,8 +426,44 @@ public class WindowsSandboxBackendTests
 
         public FakeStateStore State { get; } = new();
 
+        public FakeGuestConnectionFactory GuestFactory { get; } = new();
+
         public WindowsSandboxBackend Backend =>
-            new(new FakeHost(IsSupportedHost), Cli, State, new ImmediateMutationLock());
+           new(
+               new FakeHost(IsSupportedHost),
+               Cli,
+               State,
+               new ImmediateMutationLock(),
+               GuestFactory);
+    }
+
+    private sealed class FakeGuestConnectionFactory : IWindowsSandboxGuestConnectionFactory
+    {
+       public WindowsSandboxGuestConnectResult? Result { get; set; }
+
+       public int EnsureCount { get; private set; }
+
+       public Task<WindowsSandboxGuestConnectResult> EnsureConnectedAsync(
+           string instanceId,
+           ExecutionTargetEpoch epoch,
+           WindowsSandboxAgentBinding? existingBinding,
+           CancellationToken cancellationToken = default)
+       {
+           EnsureCount++;
+           return Result is null
+               ? throw new AssertFailedException("Foundation-only tests must not establish a guest connection.")
+               : Task.FromResult(Result);
+       }
+    }
+
+    private sealed class FakeGuestConnection : IGuestConnection
+    {
+       public ValueTask<IGuestExecution> StartAsync(
+           GuestExecutionRequest request,
+           CancellationToken cancellationToken = default) =>
+           throw new AssertFailedException("The backend test does not start guest processes.");
+
+       public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed class FakeHost(bool isSupported) : IWindowsSandboxHost
@@ -406,6 +513,21 @@ public class WindowsSandboxBackendTests
             StopIds.Add(instanceId);
             return Task.FromResult(StopResult);
         }
+
+        public Task<WindowsSandboxCliResult<bool>> ShareFolderAsync(
+            string instanceId,
+            string hostPath,
+            string sandboxPath,
+            bool allowWrite,
+            CancellationToken cancellationToken = default) =>
+            throw new AssertFailedException("Foundation-only tests must not share folders.");
+
+        public Task<WindowsSandboxCliResult<bool>> BootstrapAgentAsync(
+            string instanceId,
+            string agentPath,
+            string workingDirectory,
+            CancellationToken cancellationToken = default) =>
+            throw new AssertFailedException("Foundation-only tests must not bootstrap an agent.");
     }
 
     private sealed class ConcurrentDetectingCli(string instanceId) : IWindowsSandboxCli
@@ -437,6 +559,21 @@ public class WindowsSandboxBackendTests
             string instanceId,
             CancellationToken cancellationToken = default) =>
             throw new AssertFailedException("Warm reuse must not stop a sandbox.");
+
+        public Task<WindowsSandboxCliResult<bool>> ShareFolderAsync(
+            string instanceId,
+            string hostPath,
+            string sandboxPath,
+            bool allowWrite,
+            CancellationToken cancellationToken = default) =>
+            throw new AssertFailedException("Warm reuse must not share folders.");
+
+        public Task<WindowsSandboxCliResult<bool>> BootstrapAgentAsync(
+            string instanceId,
+            string agentPath,
+            string workingDirectory,
+            CancellationToken cancellationToken = default) =>
+            throw new AssertFailedException("Warm reuse must not bootstrap an agent.");
     }
 
     private sealed class FakeStateStore : IWindowsSandboxStateStore

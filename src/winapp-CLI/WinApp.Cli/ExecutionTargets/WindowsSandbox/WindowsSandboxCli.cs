@@ -111,6 +111,82 @@ internal sealed class WindowsSandboxCli(IProcessRunner processRunner) : IWindows
         return WindowsSandboxCliResult<bool>.Success(true);
     }
 
+    public async Task<WindowsSandboxCliResult<bool>> ShareFolderAsync(
+        string instanceId,
+        string hostPath,
+        string sandboxPath,
+        bool allowWrite,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedId = NormalizeId(instanceId);
+        var normalizedHostPath = Path.GetFullPath(hostPath);
+        if (!Path.IsPathFullyQualified(normalizedHostPath) ||
+            WinApp.Cli.Helpers.PathSafety.IsNetworkPath(normalizedHostPath))
+        {
+            throw new ArgumentException("Windows Sandbox host share paths must be fully-qualified local paths.", nameof(hostPath));
+        }
+        if (!IsAbsoluteGuestPath(sandboxPath))
+        {
+            throw new ArgumentException("Windows Sandbox guest share paths must be fully-qualified drive paths.", nameof(sandboxPath));
+        }
+
+        var arguments = new List<string>
+        {
+            "share",
+            "--id",
+            normalizedId,
+            "--host-path",
+            normalizedHostPath,
+            "--sandbox-path",
+            sandboxPath,
+        };
+        if (allowWrite)
+        {
+            arguments.Add("--allow-write");
+        }
+        arguments.Add("--raw");
+
+        var result = await RunAsync(arguments, cancellationToken);
+        return result.Succeeded
+            ? WindowsSandboxCliResult<bool>.Success(true)
+            : WindowsSandboxCliResult<bool>.Failed(result.Failure!.Value, result.Error!);
+    }
+
+    public async Task<WindowsSandboxCliResult<bool>> BootstrapAgentAsync(
+        string instanceId,
+        string agentPath,
+        string workingDirectory,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedId = NormalizeId(instanceId);
+        if (!IsAbsoluteGuestPath(agentPath))
+        {
+            throw new ArgumentException("The guest agent path must be a fully-qualified drive path.", nameof(agentPath));
+        }
+        if (!IsAbsoluteGuestPath(workingDirectory))
+        {
+            throw new ArgumentException("The guest agent working directory must be a fully-qualified drive path.", nameof(workingDirectory));
+        }
+
+        var result = await RunAsync(
+            [
+                "exec",
+                "--id",
+                normalizedId,
+                "--command",
+                agentPath,
+                "--working-directory",
+                workingDirectory,
+                "--run-as",
+                "ExistingLogin",
+                "--raw",
+            ],
+            cancellationToken);
+        return result.Succeeded
+            ? WindowsSandboxCliResult<bool>.Success(true)
+            : WindowsSandboxCliResult<bool>.Failed(result.Failure!.Value, result.Error!);
+    }
+
     private async Task<WindowsSandboxCliResult<ProcessRunResult>> RunAsync(
         IReadOnlyList<string> arguments,
         CancellationToken cancellationToken)
@@ -151,6 +227,22 @@ internal sealed class WindowsSandboxCli(IProcessRunner processRunner) : IWindows
         normalized = string.Empty;
         return false;
     }
+
+    private static string NormalizeId(string instanceId)
+    {
+        if (!TryNormalizeId(instanceId, out var normalized))
+        {
+            throw new ArgumentException("Windows Sandbox instance IDs must be GUIDs.", nameof(instanceId));
+        }
+        return normalized;
+    }
+
+    private static bool IsAbsoluteGuestPath(string path) =>
+        path.Length >= 3 &&
+        char.IsAsciiLetter(path[0]) &&
+        path[1] == ':' &&
+        path[2] is '\\' or '/' &&
+        !path.Contains("..", StringComparison.Ordinal);
 
     private static WindowsSandboxCliResult<IReadOnlyList<string>> IncompatibleList(string error) =>
         WindowsSandboxCliResult<IReadOnlyList<string>>.Failed(

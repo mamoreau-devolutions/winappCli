@@ -96,6 +96,59 @@ public class WindowsSandboxCliTests
     }
 
     [TestMethod]
+    public async Task ShareFolderAsync_UsesStructuredArgumentsAndExplicitWriteAccess()
+    {
+        var runner = new FakeProcessRunner(new ProcessRunResult(0, "{}", ""));
+        var cli = new WindowsSandboxCli(runner);
+        var hostPath = Path.Combine(Path.GetTempPath(), "winapp wsb exchange");
+
+        var result = await cli.ShareFolderAsync(
+            SandboxId,
+            hostPath,
+            @"C:\ProgramData\Microsoft\WinApp\Exchange\abc",
+            allowWrite: true);
+
+        Assert.IsTrue(result.Succeeded);
+        AssertRequest(
+            runner.Requests.Single(),
+            "share",
+            "--id",
+            SandboxId,
+            "--host-path",
+            Path.GetFullPath(hostPath),
+            "--sandbox-path",
+            @"C:\ProgramData\Microsoft\WinApp\Exchange\abc",
+            "--allow-write",
+            "--raw");
+    }
+
+    [TestMethod]
+    public async Task BootstrapAgentAsync_FixesUserContextAndPreservesArgumentBoundaries()
+    {
+        var runner = new FakeProcessRunner(new ProcessRunResult(0, "{}", ""));
+        var cli = new WindowsSandboxCli(runner);
+
+        var result = await cli.BootstrapAgentAsync(
+            SandboxId,
+            @"C:\ProgramData\Microsoft\WinApp\Agents\hash\winapp-guest-agent.exe",
+            @"C:\ProgramData\Microsoft\WinApp\Exchange\nonce");
+
+        Assert.IsTrue(result.Succeeded);
+        AssertRequest(
+            runner.Requests.Single(),
+            "exec",
+            "--id",
+            SandboxId,
+            "--command",
+            @"C:\ProgramData\Microsoft\WinApp\Agents\hash\winapp-guest-agent.exe",
+            "--working-directory",
+            @"C:\ProgramData\Microsoft\WinApp\Exchange\nonce",
+            "--run-as",
+            "ExistingLogin",
+            "--raw");
+    }
+
+    [TestMethod]
     public async Task CommandFailure_ReturnsFailureWithoutParsingOutput()
     {
         var runner = new FakeProcessRunner(new ProcessRunResult(12, "not-json", "feature disabled"));

@@ -35,4 +35,17 @@ internal interface IWindowsSandboxCli
     Task<WindowsSandboxCliResult<bool>> StopAsync(
         string instanceId,
         CancellationToken cancellationToken = default);
+
+    Task<WindowsSandboxCliResult<bool>> ShareFolderAsync(
+        string instanceId,
+        string hostPath,
+        string sandboxPath,
+        bool allowWrite,
+        CancellationToken cancellationToken = default);
+
+    Task<WindowsSandboxCliResult<bool>> BootstrapAgentAsync(
+        string instanceId,
+        string agentPath,
+        string workingDirectory,
+        CancellationToken cancellationToken = default);
 }
